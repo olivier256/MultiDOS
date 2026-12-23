@@ -46,8 +46,10 @@ console qu'on retrouve. Sur un Pentium, la copie ne se voit pas.
   console 1 garde exactement la mémoire qu'elle avait avant l'installation. Si
   `MEM /F` montre moins de 6 Ko libres en mémoire supérieure, on peut récupérer
   32 Ko sur une carte VGA en ajoutant `I=B000-B7FF` à la ligne d'EMM386.
-- **Chargé en bas**, MultiDOS doit être le dernier programme résident de la
-  mémoire conventionnelle : la zone des consoles commence juste après lui.
+- **MultiDOS doit être chargé en dernier** dans AUTOEXEC.BAT (seul DOSKEY vient
+  après). Tout ce qui est chargé après lui en mémoire conventionnelle
+  appartient à la console 1 seulement : un KEYB chargé après MultiDOS
+  n'existerait pas dans les autres consoles.
 
 ### Ce que chaque console a en propre
 

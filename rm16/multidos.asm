@@ -999,12 +999,18 @@ fail:           call    print
                 int     21h
 
 ; Zone des consoles = le dernier bloc de la memoire conventionnelle (celui qui
-; va jusqu'au sommet, 9FFFh ou A000h).
+; va jusqu'au sommet). Le sommet vient du BIOS (INT 12h) : souvent 640 Ko, mais
+; 639 ou 638 Ko quand le BIOS garde une zone de donnees etendue (EBDA).
 ;  - MULTIDOS charge en bas : c'est notre propre bloc ; la zone commence juste
 ;    apres la partie residente.
 ;  - MULTIDOS charge en haut (LH) : ce bloc doit etre libre.
 ; CF = 1 si impossible.
-find_region:    mov     ax, [first_mcb]
+find_region:    int     12h                     ; AX = Ko de memoire conventionnelle
+                mov     cl, 6
+                shl     ax, cl                  ; -> segment du sommet
+                dec     ax                      ; le MCB de liaison vers la memoire
+                mov     [conv_top], ax          ; superieure est juste en dessous
+                mov     ax, [first_mcb]
 @@l:            mov     es, ax
                 mov     bl, es:[0]
                 cmp     bl, 'M'
@@ -1014,7 +1020,7 @@ find_region:    mov     ax, [first_mcb]
 @@ok:           mov     dx, ax
                 add     dx, es:[3]
                 inc     dx                      ; DX = bloc suivant
-                cmp     dx, 9FFFh
+                cmp     dx, [conv_top]
                 jae     @@last
                 cmp     bl, 'Z'
                 je      @@bad
@@ -1222,6 +1228,7 @@ vec_tab         db      08h
 dosmajor        db      0
 opt_q           db      0
 first_mcb       dw      0
+conv_top        dw      0
 res_paras       dw      0
 xms_kb          dw      0
 res_seg         dw      0
