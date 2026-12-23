@@ -8,20 +8,21 @@ Le projet avance en deux pistes :
 
 | Dossier | Piste | État |
 |---------|-------|------|
-| `rm16/` | **Mode réel, sans V86** : un TSR posé sur un DOS existant | v0.2 : bascule entre 4 consoles |
+| `rm16/` | **Mode réel, sans V86** : un TSR posé sur un DOS existant | v0.3 : 4 consoles, chacune avec toute la mémoire |
 | `v86/`  | **Moniteur 386 en mode V86** : vrai multitâche, une machine virtuelle par console | à venir |
 
 `rm16/` sert à comprendre DOS de l'intérieur. Ce savoir sera repris par la
 version V86, après quoi ce dossier pourra disparaître.
 
-## Utilisation (rm16, v0.2)
+## Utilisation (rm16, v0.3)
 
 ```
-MULTIDOS            installe, partitions de taille automatique
-MULTIDOS 128        partitions de 128 Ko pour les consoles 2 à 4
+MULTIDOS            installe
 LH MULTIDOS         installe en mémoire supérieure
 MULTIDOS /Q         désinstalle (depuis la console 1)
 ```
+
+MultiDOS a besoin de **HIMEM.SYS** (mémoire XMS).
 
 - **Ctrl+Alt+F1** : la console d'origine (celle où MULTIDOS a été lancé)
 - **Ctrl+Alt+F2 à F4** : les autres consoles. La première fois, la console est
@@ -35,24 +36,26 @@ MULTIDOS /Q         désinstalle (depuis la console 1)
 
 ### Mémoire
 
-Avec HIMEM.SYS, les sauvegardes des consoles (écrans, état de DOS, vecteurs)
-vont en **XMS** (environ 38 Ko), et le résident ne fait plus que **3 Ko**.
-Sans XMS, elles restent en mémoire conventionnelle et le résident fait 45 à
-55 Ko.
+Chaque console dispose de **toute la mémoire conventionnelle libre** : environ
+590 Ko sur une configuration MS-DOS 6.22 classique. À chaque bascule, MultiDOS
+recopie cette zone en XMS pour la console qu'on quitte, et recharge celle de la
+console qu'on retrouve. Sur un Pentium, la copie ne se voit pas.
 
-`LH MULTIDOS` place le résident en mémoire supérieure, ainsi que les petits
-blocs de démarrage des consoles (moins de 1 Ko chacun). Les partitions des
-consoles restent toujours en mémoire conventionnelle. Il faut environ 6 Ko libres
-en mémoire supérieure. Si `MEM /F` en montre trop peu, sur une carte VGA, on
-peut récupérer 32 Ko en ajoutant `I=B000-B7FF` à la ligne d'EMM386.
+- **XMS** : environ 600 Ko par console plus 40 Ko d'état, soit 2,4 Mo pour les 4.
+- **Résident** : 6 Ko. Avec `LH MULTIDOS`, il va en mémoire supérieure, et la
+  console 1 garde exactement la mémoire qu'elle avait avant l'installation. Si
+  `MEM /F` montre moins de 6 Ko libres en mémoire supérieure, on peut récupérer
+  32 Ko sur une carte VGA en ajoutant `I=B000-B7FF` à la ligne d'EMM386.
+- **Chargé en bas**, MultiDOS doit être le dernier programme résident de la
+  mémoire conventionnelle : la zone des consoles commence juste après lui.
 
 ### Ce que chaque console a en propre
 
 - son écran texte et la position du curseur ;
 - son **répertoire courant** sur chaque lecteur (`CD` dans une console ne change
   rien dans les autres) ;
-- sa **mémoire** : une partition de la mémoire conventionnelle, les autres lui
-  sont invisibles ;
+- sa **mémoire** : toute la mémoire conventionnelle libre, échangée avec la
+  XMS à chaque bascule ;
 - ses **vecteurs d'interruption** : un programme qui détourne une interruption
   ne le fait que dans sa console ;
 - l'état interne de DOS (PSP courant, DTA, saisie en cours…).
@@ -60,17 +63,18 @@ peut récupérer 32 Ko en ajoutant `I=B000-B7FF` à la ligne d'EMM386.
 Le disque est **partagé sans risque** : il n'y a qu'un seul noyau DOS, donc une
 seule FAT et un seul cache.
 
-### Limites de la v0.1
+### Limites
 
 - **Une seule console s'exécute à la fois** : les autres sont gelées jusqu'à ce
-  qu'on y revienne. Le partage du temps viendra dans une version suivante.
+  qu'on y revienne. C'est le prix de « toute la mémoire pour chacune » : faire
+  tourner les consoles en même temps imposerait de recopier 600 Ko à chaque
+  tranche de temps. Le vrai multitâche est l'objet de la piste V86.
 - Mode texte 80×25 uniquement. Un programme graphique en arrière-plan ne
   retrouvera pas son écran.
 - La bascule attend un moment sûr (DOS libre ou en attente de touche, BIOS
   disque et vidéo libres). Un programme qui monopolise DOS retarde la bascule.
-- Les TSR chargés **après** MULTIDOS n'existent que dans leur console. Leur
-  mémoire est récupérée quand on ferme la console (EXIT), sauf pour la
-  console 1.
+- Les TSR chargés **après** MULTIDOS n'existent que dans leur console, et
+  disparaissent avec elle quand on la ferme (EXIT).
 - **DOSKEY** doit être chargé **après** MULTIDOS. Chargé avant, il serait
   partagé par toutes les consoles et mélangerait leurs saisies : MULTIDOS refuse
   alors de s'installer. Dans AUTOEXEC.BAT, mets `MULTIDOS` puis `DOSKEY`, et
@@ -82,7 +86,9 @@ seule FAT et un seul cache.
 
 - **MS-DOS 6.22** français (QEMU) avec HIMEM, EMM386, SMARTDRV, RAMDRIVE,
   DISPLAY.SYS, KEYB FR et DOSKEY, chargé en bas et avec LH.
-- **FreeDOS** (noyau et FreeCOM compilés depuis leurs sources, QEMU).
+- **86Box** (P166 MMX) avec la même installation : v0.2 ; v0.3 à confirmer.
+- FreeDOS jusqu'à la v0.2 ; pas encore la v0.3, faute de pilote XMS dans
+  l'environnement de test.
 
 ## Compilation
 
@@ -113,7 +119,7 @@ compilés : il suffit de les copier dans la VM.
 |-----------|------|
 | `COUNT.COM` | Compteur sans fin (une touche l'arrête). Lance-le, change de console, reviens : il repart où il en était. |
 | `READLN.COM` | Lit une ligne avec INT 21h/0Ah. Teste la bascule pendant que DOS attend une saisie. |
-| `MEMFREE.COM` | Affiche le plus grand bloc mémoire libre, pour vérifier les partitions. |
+| `MEMFREE.COM` | Affiche le plus grand bloc mémoire libre de la console. |
 | `SDAINFO.COM` | Affiche l'adresse et les tailles de la SDA de DOS (INT 21h/5D06h). |
 
 ## Comment ça marche (rm16)
@@ -129,9 +135,14 @@ considère comme « propre à une instance » :
 2. **La CDS** (répertoires courants, via la liste des listes, INT 21h/52h).
 3. **La table des vecteurs** (0000:0000, 1 Ko).
 4. **La zone BIOS vidéo** (0040:0049) et la mémoire écran.
-5. **La mémoire** : chaque console a une partition. Les blocs libres des autres
-   partitions sont « garés » (attribués à MULTIDOS dans la chaîne des MCB) pour
-   que DOS ne puisse pas les donner.
+5. **La zone des consoles** : la mémoire conventionnelle libre au moment de
+   l'installation, chaîne des MCB comprise, recopiée en XMS. Pendant la copie,
+   le pilote XMS peut réautoriser les interruptions : MultiDOS installe donc
+   d'abord une table de vecteurs « propre », qui ne pointe sur aucun code de la
+   zone, et ne remet celle de la console cible qu'à la fin.
+
+La v0.2 (dans l'historique Git) utilisait à la place des partitions fixes, sans
+besoin de XMS : chaque console avait alors environ 150 Ko.
 
 La bascule a lieu dans l'interruption horloge (INT 08h) quand DOS est libre, ou
 dans INT 28h quand DOS attend une touche. Une nouvelle console démarre à partir

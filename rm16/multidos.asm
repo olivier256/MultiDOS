@@ -1,23 +1,22 @@
 ; =============================================================================
 ;  MULTIDOS.COM - consoles multiples pour MS-DOS (piste 1 : mode reel, sans V86)
 ;
-;  v0.2 : bascule entre 4 consoles avec Ctrl+Alt+F1..F4.
+;  v0.3 : bascule entre 4 consoles avec Ctrl+Alt+F1..F4.
 ;         Une seule console s'execute a la fois ; les autres sont gelees.
-;         Chaque console a son COMMAND.COM, son ecran, son repertoire courant,
-;         ses vecteurs d'interruption et sa propre zone de memoire.
-;         Sauvegardes en XMS si possible (resident d'environ 3 Ko, chargeable
-;         en memoire superieure avec LH). MULTIDOS /Q desinstalle.
+;         Chaque console dispose de TOUTE la memoire conventionnelle libre :
+;         a chaque bascule, cette zone est echangee avec la memoire XMS.
+;         Resident d'environ 6 Ko, chargeable en memoire superieure (LH).
+;         MULTIDOS /Q desinstalle.
 ;
 ;  Principe : un seul noyau DOS, dont l'etat "par instance" est echange
 ;  a chaque bascule :
 ;    - SDA (Swappable Data Area, INT 21h/5D06h) : PSP courant, DTA, InDOS,
-;      piles internes de DOS...
+;      piles internes de DOS... (plus le tampon de saisie de INT 21h/0Ah)
 ;    - CDS (Current Directory Structure) : repertoire courant de chaque lecteur
 ;    - table des vecteurs d'interruption (0000:0000, 1 Ko)
 ;    - zone BIOS video (0040:0049) et memoire ecran texte
-;    - memoire : chaque console a sa partition ; les blocs libres des autres
-;      partitions sont "gares" (marques comme appartenant a MULTIDOS) pour que
-;      DOS ne les donne pas.
+;    - la "zone des consoles" : la memoire conventionnelle libre au moment de
+;      l'installation (en haut de la memoire), chaine des MCB comprise.
 ;
 ;  Assemblage (Turbo Assembler) : tasm /m multidos.asm
 ;                                tlink /t multidos.obj
@@ -46,14 +45,13 @@ S_STATE         equ     0               ; octet
 S_FULL          equ     1               ; octet : SDA complete sauvegardee ?
 S_SS            equ     2
 S_SP            equ     4
-S_RBEG          equ     6               ; debut de partition (segment MCB)
-S_REND          equ     8               ; fin de partition (exclue)
-S_SEG           equ     10              ; bloc PSP racine + pile (consoles 2-4)
-S_SIZE          equ     12
+S_SEG           equ     6               ; PSP racine + pile (consoles 2-4)
+S_SIZE          equ     8
 
-; Chaque console (plus l'instantane "DOS propre", numero NSESS) a un bloc de
-; sauvegarde, en XMS ou a defaut en memoire conventionnelle :
-;   +0 ecran, +off_sda, +off_cds, +off_ivt, +off_bda (calcules a l'installation)
+; Organisation du handle XMS :
+;   - un bloc d'etat par console, plus l'instantane "DOS propre" (numero
+;     NSESS) : +0 ecran, +off_sda, +off_cds, +off_ivt, +off_bda
+;   - puis une copie de la zone des consoles par console (reg_base + k*taille)
 
 ; sens d'un transfert
 X_SAVE          equ     0               ; memoire vive -> sauvegarde
@@ -62,7 +60,7 @@ X_LOAD          equ     1               ; sauvegarde -> memoire vive
 start:          jmp     install
 
 sig             db      'MULTIDOS'      ; signature (detection double installation)
-ver_str         db      '0.2'
+ver_str         db      '0.3'
 
 ; ------------------------------------------------------------- donnees -----
 old8            dd      0
@@ -79,7 +77,6 @@ sda_fptr        dd      0               ; debut de la zone complete (SDA - pre)
 sda_flen        dw      0               ; taille de la zone complete
 cds_ptr         dd      0
 cds_len         dw      0
-first_mcb       dw      0
 our_psp         dw      0
 env_seg         dw      0
 
@@ -87,11 +84,13 @@ off_sda         dw      0
 off_cds         dw      0
 off_ivt         dw      0
 off_bda         dw      0
-blk_size        dw      0               ; taille d'un bloc de sauvegarde (octets)
-blk_paras       dw      0               ; idem en paragraphes (mode conventionnel)
-blk_base        dw      0               ; segment du premier bloc (mode conventionnel)
+blk_size        dw      0               ; taille d'un bloc d'etat (octets)
 
-use_xms         db      0
+reg_seg         dw      0               ; zone des consoles : premier MCB
+reg_paras       dw      0               ; taille en paragraphes
+reg_bytes       dd      0               ; taille en octets
+reg_base        dd      0               ; position des copies dans le handle
+
 xms_entry       dd      0
 xms_handle      dw      0
 ; structure de deplacement XMS (fonction 0Bh)
@@ -123,8 +122,12 @@ msg_end         db      13,10,'MultiDOS : session termin',82h,'e.',13,10,'$'
 msg_noexec      db      13,10,'MultiDOS : impossible de lancer COMMAND.COM.',13,10,'$'
 
                 even
-istack          dw      256 dup (0)
-istack_top:
+istack          dw      512 dup (0)     ; pile interne (des IRQ peuvent s'y
+istack_top:                             ; empiler pendant les copies XMS)
+
+; PSP racine + pile des consoles 2 a 4 (alignes sur un paragraphe a
+; l'installation)
+root_area       db      (NSESS-1)*PSPBLK*16+16 dup (0)
 
 ; ----------------------------------------------------- utilitaires ---------
 
@@ -149,7 +152,7 @@ scr_seg:        push    ds
                 mov     ax, 0B000h
 @@ok:           ret
 
-; Transfert entre la memoire vive et le bloc de sauvegarde d'une console.
+; Transfert entre la memoire vive et le bloc d'etat d'une console, en XMS.
 ;   AL = console (NSESS = instantane propre), SI = position dans le bloc,
 ;   CX = longueur, ES:DI = adresse en memoire vive, DH = X_SAVE ou X_LOAD.
 ;   DS = CS. Tous les registres sont preserves.
@@ -162,41 +165,16 @@ xfer:           push    ax
                 push    es
                 jcxz    @@none
                 mov     bl, dh                  ; BL = sens
-                cmp     byte ptr [use_xms], 0
-                je      @@conv
-                jmp     @@xms
-@@none:         jmp     @@ret
-@@conv:
-                ; --- memoire conventionnelle
                 xor     ah, ah
-                mul     word ptr [blk_paras]
-                add     ax, [blk_base]          ; AX = segment du bloc
-                cmp     bl, X_SAVE
-                je      @@csave
-                jmp     @@cload
-@@csave:        push    ds
-                mov     bx, es
-                mov     ds, bx
-                mov     es, ax
-                xchg    si, di                  ; DS:SI = vive, ES:DI = bloc
-                rep     movsb
-                pop     ds
-                jmp     @@ret
-@@cload:        push    ds
-                mov     ds, ax                  ; DS:SI = bloc, ES:DI = vive
-                rep     movsb
-                pop     ds
-                jmp     @@ret
-                ; --- XMS (longueurs paires uniquement)
-@@xms:          xor     ah, ah
                 mul     word ptr [blk_size]
                 add     ax, si
                 adc     dx, 0                   ; DX:AX = position dans le handle
                 cmp     bl, X_SAVE
-                jne     @@xload
-                inc     cx                      ; lire un octet de trop est sans danger
-                and     cx, 0FFFEh
+                jne     @@load
+                inc     cx                      ; XMS : longueur paire ; lire un
+                and     cx, 0FFFEh              ; octet de trop est sans danger
                 mov     word ptr [mv_len], cx
+                mov     word ptr [mv_len+2], 0
                 mov     word ptr [mv_src_h], 0
                 mov     word ptr [mv_src_off], di
                 mov     word ptr [mv_src_off+2], es
@@ -205,11 +183,12 @@ xfer:           push    ax
                 mov     word ptr [mv_dst_off], ax
                 mov     word ptr [mv_dst_off+2], dx
                 call    xms_move
-                jmp     @@ret
-@@xload:        mov     bx, cx                  ; longueur demandee
+@@none:         jmp     @@ret
+@@load:         mov     bx, cx                  ; longueur demandee
                 and     cx, 0FFFEh              ; partie paire, copiee directement
                 jcxz    @@tail
                 mov     word ptr [mv_len], cx
+                mov     word ptr [mv_len+2], 0
                 push    bx
                 mov     bx, [xms_handle]
                 mov     [mv_src_h], bx
@@ -225,6 +204,7 @@ xfer:           push    ax
                 add     ax, cx
                 adc     dx, 0
                 mov     word ptr [mv_len], 2
+                mov     word ptr [mv_len+2], 0
                 mov     bx, [xms_handle]
                 mov     [mv_src_h], bx
                 mov     word ptr [mv_src_off], ax
@@ -239,6 +219,50 @@ xfer:           push    ax
 @@ret:          pop     es
                 pop     di
                 pop     si
+                pop     dx
+                pop     cx
+                pop     bx
+                pop     ax
+                ret
+
+; Echange de la zone des consoles : AL = console, DH = sens (DS = CS)
+reg_xfer:       push    ax
+                push    bx
+                push    cx
+                push    dx
+                mov     cl, dh
+                xor     ah, ah
+                mul     word ptr [reg_paras]    ; DX:AX = k * paragraphes
+                mov     ch, 4
+@@x16:          shl     ax, 1                   ; * 16 -> octets
+                rcl     dx, 1
+                dec     ch
+                jnz     @@x16
+                add     ax, word ptr [reg_base]
+                adc     dx, word ptr [reg_base+2]
+                mov     bx, word ptr [reg_bytes]
+                mov     word ptr [mv_len], bx
+                mov     bx, word ptr [reg_bytes+2]
+                mov     word ptr [mv_len+2], bx
+                mov     bx, [xms_handle]
+                cmp     cl, X_SAVE
+                jne     @@load
+                mov     word ptr [mv_src_h], 0
+                mov     word ptr [mv_src_off], 0
+                mov     cx, [reg_seg]
+                mov     word ptr [mv_src_off+2], cx
+                mov     [mv_dst_h], bx
+                mov     word ptr [mv_dst_off], ax
+                mov     word ptr [mv_dst_off+2], dx
+                jmp     short @@go
+@@load:         mov     [mv_src_h], bx
+                mov     word ptr [mv_src_off], ax
+                mov     word ptr [mv_src_off+2], dx
+                mov     word ptr [mv_dst_h], 0
+                mov     word ptr [mv_dst_off], 0
+                mov     cx, [reg_seg]
+                mov     word ptr [mv_dst_off+2], cx
+@@go:           call    xms_move
                 pop     dx
                 pop     cx
                 pop     bx
@@ -383,6 +407,11 @@ new24:          mov     al, 3                   ; echec
 ; Appelee (near) depuis int8/int28, interruptions masquees.
 ; Sauve tous les registres sur la pile de la console courante, echange le
 ; contexte, puis repart sur la pile de la console cible.
+;
+; Pendant les copies XMS, le gestionnaire XMS peut reautoriser les
+; interruptions : on installe donc d'abord la table de vecteurs "propre"
+; (sans aucun gestionnaire situe dans la zone des consoles) avant de toucher
+; a cette zone, et on ne remet celle de la cible qu'a la fin.
 switch_now:     push    ax
                 push    bx
                 push    cx
@@ -413,12 +442,10 @@ switch_now:     push    ax
                 cmp     byte ptr [bx+S_STATE], ST_DEAD
                 jne     @@save
                 mov     byte ptr [bx+S_STATE], ST_FREE
-                call    mem_reclaim             ; on recupere toute sa memoire
+                call    ivt_clean               ; sa zone est simplement oubliee
                 jmp     short @@saved
 @@save:         call    save_ctx
 @@saved:        mov     al, [target]
-                call    mem_activate
-                mov     al, [target]
                 call    sess_ptr
                 cmp     byte ptr [bx+S_STATE], ST_FREE
                 jne     @@restore
@@ -466,6 +493,8 @@ save_ctx:       mov     dh, X_SAVE
                 xor     si, si
                 mov     cx, SCRSZ
                 call    xfer
+                call    ivt_clean
+                call    reg_xfer                ; DH = X_SAVE
                 ret
 
 ; CDS, vecteurs et zone BIOS video, dans le sens DH (AL = console)
@@ -484,8 +513,23 @@ ctx_common:     les     di, [cds_ptr]
                 call    xfer
                 ret
 
+; Installe la table de vecteurs de l'instantane propre
+ivt_clean:      push    ax
+                push    dx
+                mov     al, NSESS
+                mov     dh, X_LOAD
+                xor     di, di
+                mov     es, di
+                mov     cx, IVTSZ
+                mov     si, [off_ivt]
+                call    xfer
+                pop     dx
+                pop     ax
+                ret
+
 ; Restauration de la console AL (BX = son entree, DS = CS)
 restore_ctx:    mov     dh, X_LOAD
+                call    reg_xfer                ; d'abord sa memoire
                 cmp     byte ptr [bx+S_FULL], 0
                 je      @@min
                 les     di, [sda_fptr]
@@ -497,7 +541,7 @@ restore_ctx:    mov     dh, X_LOAD
                 mov     si, [off_sda]
                 add     si, [sda_pre]
 @@sda:          call    xfer
-                call    ctx_common
+                call    ctx_common              ; dont ses vecteurs
                 push    ax
                 call    scr_seg                 ; d'apres le mode video restaure
                 mov     es, ax
@@ -510,10 +554,26 @@ restore_ctx:    mov     dh, X_LOAD
                 call    kbd_flush
                 ret
 
-; Nouvelle console AL : etat DOS propre, ecran vide, pile de demarrage
-; (BX = son entree, DS = CS)
+; Nouvelle console AL : zone memoire vide, etat DOS propre, ecran vide,
+; pile de demarrage (BX = son entree, DS = CS)
 init_ctx:       push    ax
-                mov     al, NSESS               ; instantane propre
+                ; un seul bloc libre dans toute la zone ; son type ('M' ou 'Z')
+                ; est celui du dernier bloc de la chaine actuelle, qui reflete
+                ; le chainage ou non de la memoire superieure
+                call    last_type
+                mov     es, [reg_seg]
+                xor     di, di
+                stosb
+                xor     ax, ax
+                stosw                           ; proprietaire : libre
+                mov     ax, [reg_paras]
+                dec     ax
+                stosw                           ; taille
+                xor     ax, ax
+                mov     cx, 11
+                rep     stosb
+                ; etat DOS propre
+                mov     al, NSESS
                 mov     dh, X_LOAD
                 les     di, [sda_ptr]
                 mov     cx, [sda_min]
@@ -524,11 +584,7 @@ init_ctx:       push    ax
                 mov     cx, [cds_len]
                 mov     si, [off_cds]
                 call    xfer
-                xor     di, di
-                mov     es, di
-                mov     cx, IVTSZ
-                mov     si, [off_ivt]
-                call    xfer
+                call    ivt_clean
                 ; ecran vide
                 call    scr_seg
                 mov     es, ax
@@ -574,6 +630,30 @@ init_ctx:       push    ax
                 mov     byte ptr [bx+S_STATE], ST_RUN
                 ret
 
+; AL = type du dernier MCB de la zone des consoles, d'apres la chaine en place
+last_type:      push    bx
+                push    cx
+                push    es
+                mov     bx, [reg_seg]
+                mov     cx, [reg_paras]
+                add     cx, bx                  ; CX = fin de la zone
+@@l:            mov     es, bx
+                mov     al, es:[0]
+                cmp     al, 'Z'
+                je      @@ret
+                cmp     al, 'M'
+                jne     @@def                   ; chaine abimee
+                add     bx, es:[3]
+                inc     bx
+                cmp     bx, cx
+                jb      @@l
+                jmp     short @@ret             ; dernier bloc de la zone : 'M'
+@@def:          mov     al, 'Z'
+@@ret:          pop     es
+                pop     cx
+                pop     bx
+                ret
+
 ; Curseur materiel d'apres la zone BIOS restauree
 hw_cursor:      push    ds
                 xor     ax, ax
@@ -598,165 +678,6 @@ kbd_flush:      push    ds
                 pop     ds
                 ret
 
-; Gare / libere les blocs memoire pour que seule la partition de la
-; console AL soit visible de DOS
-mem_activate:   mov     dl, al
-                mov     ax, [first_mcb]
-@@loop:         mov     es, ax
-                mov     cl, es:[0]
-                cmp     cl, 'M'
-                je      @@ok
-                cmp     cl, 'Z'
-                jne     @@done                  ; chaine abimee : on s'arrete
-@@ok:           mov     bx, es:[1]              ; proprietaire
-                test    bx, bx
-                jnz     @@owned
-                call    in_region
-                jc      @@next
-                mov     bx, [our_psp]           ; on gare ce bloc libre
-                mov     es:[1], bx
-                jmp     short @@next
-@@owned:        cmp     bx, [our_psp]
-                jne     @@next
-                call    is_ours
-                je      @@next
-                call    in_region
-                jnc     @@next
-                mov     word ptr es:[1], 0      ; bloc gare de la cible : libere
-@@next:         cmp     byte ptr es:[0], 'Z'
-                je      @@done
-                mov     ax, es
-                add     ax, es:[3]
-                inc     ax
-                jmp     @@loop
-@@done:         ret
-
-; ES = MCB d'un bloc appartenant a MULTIDOS. ZF = 1 si c'est un bloc a nous
-; (programme, environnement, PSP racine d'une console) et non un bloc gare
-is_ours:        push    ax
-                push    bx
-                push    cx
-                mov     cx, es
-                inc     cx
-                cmp     cx, [our_psp]
-                je      @@ret
-                cmp     cx, [env_seg]
-                je      @@ret
-                mov     bx, offset sess + S_SIZE + S_SEG
-                mov     al, NSESS-1
-@@l:            cmp     cx, [bx]
-                je      @@ret
-                add     bx, S_SIZE
-                dec     al
-                jnz     @@l
-                cmp     al, 1                   ; ZF = 0
-@@ret:          pop     cx
-                pop     bx
-                pop     ax
-                ret
-
-; Console AL (2 a 4) fermee : libere tous les blocs de sa partition, y compris
-; ceux des TSR qui y avaient ete charges
-mem_reclaim:    push    ax
-                mov     dl, al
-                mov     ax, [first_mcb]
-@@loop:         mov     es, ax
-                mov     cl, es:[0]
-                cmp     cl, 'M'
-                je      @@ok
-                cmp     cl, 'Z'
-                jne     @@done
-@@ok:           mov     bx, es:[1]
-                test    bx, bx
-                jz      @@next
-                cmp     bx, [our_psp]           ; gare, ou a nous
-                je      @@next
-                call    in_region
-                jnc     @@next
-                mov     word ptr es:[1], 0
-@@next:         cmp     byte ptr es:[0], 'Z'
-                je      @@done
-                mov     ax, es
-                add     ax, es:[3]
-                inc     ax
-                jmp     @@loop
-@@done:         pop     ax
-                ret
-
-; ES = segment du MCB, DL = console. CF = 1 si le bloc est dans sa partition
-in_region:      push    ax
-                push    bx
-                push    cx
-                mov     ax, es
-                test    dl, dl
-                jz      @@zero
-                mov     al, dl
-                call    sess_ptr
-                mov     ax, es
-                cmp     ax, [bx+S_RBEG]
-                jb      @@out
-                cmp     ax, [bx+S_REND]
-                jae     @@out
-@@in:           stc
-                jmp     short @@ret
-@@zero:         ; console 1 : tout ce qui n'est dans aucune autre partition
-                mov     cl, 1
-@@zl:           mov     al, cl
-                call    sess_ptr
-                mov     ax, es
-                cmp     ax, [bx+S_RBEG]
-                jb      @@zn
-                cmp     ax, [bx+S_REND]
-                jb      @@out
-@@zn:           inc     cl
-                cmp     cl, NSESS
-                jb      @@zl
-                jmp     @@in
-@@out:          clc
-@@ret:          pop     cx
-                pop     bx
-                pop     ax
-                ret
-
-; Appele (far) par MULTIDOS /Q, interruptions masquees : ferme les consoles
-; 2 a 4 et rend toute la memoire qu'elles et MULTIDOS occupaient, sauf le
-; programme residant et son environnement (liberes ensuite par MULTIDOS /Q)
-unload_core:    push    ds
-                push    es
-                push    cs
-                pop     ds
-                mov     al, 1
-@@rc:           call    mem_reclaim
-                inc     al
-                cmp     al, NSESS
-                jb      @@rc
-                mov     ax, [first_mcb]
-@@loop:         mov     es, ax
-                mov     cl, es:[0]
-                cmp     cl, 'M'
-                je      @@ok
-                cmp     cl, 'Z'
-                jne     @@done
-@@ok:           mov     bx, es:[1]
-                cmp     bx, [our_psp]
-                jne     @@next
-                mov     bx, es
-                inc     bx
-                cmp     bx, [our_psp]
-                je      @@next
-                cmp     bx, [env_seg]
-                je      @@next
-                mov     word ptr es:[1], 0
-@@next:         cmp     byte ptr es:[0], 'Z'
-                je      @@done
-                mov     ax, es
-                add     ax, es:[3]
-                inc     ax
-                jmp     @@loop
-@@done:         pop     es
-                pop     ds
-                retf
-
 ; ------------------------------------------- demarrage d'une console -------
 ; On arrive ici par le "ret" de switch_now, sur la pile de la console,
 ; interruptions masquees, AX = numero de console.
@@ -777,7 +698,7 @@ session_start:  sti
                 call    sess_ptr
                 mov     dx, [bx+S_SEG]
                 mov     si, dx
-                add     si, PSPBLK
+                add     si, PSPBLK              ; taille annoncee du bloc
                 mov     ah, 55h
                 int     21h
                 mov     bx, dx
@@ -817,8 +738,7 @@ session_start:  sti
 resident_end:
 
 ; =============================================================================
-;  Installation et desinstallation (partie liberee apres l'installation
-;  quand les sauvegardes sont en XMS)
+;  Installation et desinstallation (partie liberee apres l'installation)
 ; =============================================================================
 
 install:        cld
@@ -907,7 +827,19 @@ install:        cld
                 mov     dx, offset msg_doskey
                 jmp     fail
 @@no_dk:
-                ; disposition d'un bloc de sauvegarde
+                ; XMS obligatoire
+                mov     ax, 4300h
+                int     2Fh
+                cmp     al, 80h
+                je      @@xms_ok
+                mov     dx, offset msg_noxms
+                jmp     fail
+@@xms_ok:       mov     ax, 4310h
+                int     2Fh
+                mov     word ptr [xms_entry], bx
+                mov     word ptr [xms_entry+2], es
+
+                ; disposition d'un bloc d'etat
                 mov     ax, SCRSZ
                 mov     [off_sda], ax
                 add     ax, [sda_flen]
@@ -919,160 +851,68 @@ install:        cld
                 add     ax, BDASZ+1
                 and     ax, 0FFFEh              ; taille paire (XMS)
                 mov     [blk_size], ax
-                add     ax, 15
-                mov     cl, 4
-                shr     ax, cl
-                mov     [blk_paras], ax
 
-                ; sauvegardes en XMS si possible
-                mov     ax, 4300h
-                int     2Fh
-                cmp     al, 80h
-                jne     @@conv
-                mov     ax, 4310h
-                int     2Fh
-                mov     word ptr [xms_entry], bx
-                mov     word ptr [xms_entry+2], es
-                mov     ax, [blk_size]
-                mov     cx, NSESS+1
-                mul     cx                      ; DX:AX = octets
-                add     ax, 1023
-                adc     dx, 0
-                mov     cx, 10
-@@kb:           shr     dx, 1
-                rcr     ax, 1
-                loop    @@kb
-                mov     [xms_kb], ax
-                mov     dx, ax
-                mov     ah, 09h
-                call    dword ptr [xms_entry]
-                cmp     ax, 1
-                jne     @@conv
-                mov     [xms_handle], dx
-                mov     byte ptr [use_xms], 1
+                ; partie residente et PSP racines des consoles 2 a 4
                 mov     ax, offset resident_end+15
                 mov     cl, 4
                 shr     ax, cl
                 mov     [res_paras], ax
-                mov     ax, offset prog_end+15  ; on garde tout jusqu'a la fin
-                shr     ax, cl
-                mov     [keep_paras], ax
-                jmp     short @@shrink
-@@conv:         ; sinon a la suite du programme
-                mov     ax, offset prog_end+15
-                mov     cl, 4
+                mov     ax, offset root_area+15
                 shr     ax, cl
                 mov     bx, cs
-                add     ax, bx
-                mov     [blk_base], ax
-                mov     ax, [blk_paras]
-                mov     cx, NSESS+1
-                mul     cx
-                add     ax, [blk_base]
-                mov     bx, cs
-                sub     ax, bx
-                mov     [res_paras], ax
-                mov     [keep_paras], ax
-
-@@shrink:       push    cs
-                pop     es
-                mov     ah, 4Ah
-                mov     bx, [keep_paras]
-                int     21h
-                jnc     @@shr_ok
-                mov     dx, offset msg_mem
-                jmp     fail_xms
-@@shr_ok:
-                ; strategie d'allocation actuelle (LH la modifie)
-                mov     ax, 5800h
-                int     21h
-                mov     [old_strat], ax
-                mov     ax, 5802h
-                int     21h
-                mov     [old_link], al
-                ; les partitions vont en memoire conventionnelle
-                mov     ax, 5803h
-                xor     bx, bx                  ; memoire superieure detachee
-                int     21h
-                mov     ax, 5801h
-                xor     bx, bx                  ; premier bloc libre, en bas
-                int     21h
-
-                ; taille des partitions
-                mov     ah, 48h
-                mov     bx, 0FFFFh
-                int     21h                     ; BX = plus grand bloc libre
-                mov     [free_max], bx
-                mov     ax, [part_arg]
-                test    ax, ax
-                jnz     @@have_p
-                mov     ax, bx
-                xor     dx, dx
-                mov     cx, NSESS
-                div     cx
-                sub     ax, 1                   ; place pour le MCB
-@@have_p:       mov     [part_paras], ax
-                ; il doit rester au moins 64 Ko pour la console 1
-                inc     ax
+                add     ax, bx                  ; AX = premier bloc aligne
+                mov     bx, offset sess + S_SIZE + S_SEG
                 mov     cx, NSESS-1
-                mul     cx
-                jc      @@toobig
-                add     ax, 1000h
-                jc      @@toobig
-                cmp     ax, [free_max]
-                jbe     @@p_ok
-@@toobig:       mov     dx, offset msg_part
-                jmp     fail_strat
-@@p_ok:
-                ; allocation des partitions 2..NSESS
-                mov     dl, 1
-@@alloc:        push    dx
-                mov     ah, 48h
-                mov     bx, [part_paras]
-                int     21h
-                pop     dx
-                jnc     @@a_ok
-                mov     dx, offset msg_mem
-                jmp     fail_strat
-@@a_ok:         push    ax
-                mov     al, dl
-                call    sess_ptr
-                pop     ax
-                dec     ax
-                mov     [bx+S_RBEG], ax
-                inc     ax
-                add     ax, [part_paras]
-                mov     [bx+S_REND], ax
-                inc     dl
-                cmp     dl, NSESS
-                jb      @@alloc
+@@root:         mov     [bx], ax
+                add     ax, PSPBLK
+                add     bx, S_SIZE
+                loop    @@root
 
-                ; PSP racine + pile de chaque console : en memoire superieure
-                ; si possible
-                mov     ax, 5803h
-                mov     bx, 1
-                int     21h
-                mov     ax, 5801h
-                mov     bx, 80h                 ; d'abord en haut, sinon en bas
-                int     21h
-                mov     dl, 1
-@@palloc:       push    dx
-                mov     ah, 48h
-                mov     bx, PSPBLK
-                int     21h
-                pop     dx
-                jnc     @@pa_ok
-                mov     dx, offset msg_mem
-                jmp     fail_strat
-@@pa_ok:        push    ax
-                mov     al, dl
-                call    sess_ptr
-                pop     ax
-                mov     [bx+S_SEG], ax
-                inc     dl
-                cmp     dl, NSESS
-                jb      @@palloc
-                call    restore_strat
+                ; zone des consoles : le dernier bloc de la memoire conventionnelle
+                call    find_region
+                jnc     @@reg_ok
+                mov     dx, offset msg_region
+                jmp     fail
+@@reg_ok:       mov     ax, [reg_paras]
+                xor     dx, dx
+                mov     cx, 4
+@@rb:           shl     ax, 1
+                rcl     dx, 1
+                loop    @@rb
+                mov     word ptr [reg_bytes], ax
+                mov     word ptr [reg_bytes+2], dx
+
+                ; taille du handle XMS
+                mov     ax, [blk_size]
+                mov     cx, NSESS+1
+                mul     cx                      ; DX:AX = blocs d'etat
+                mov     word ptr [reg_base], ax
+                mov     word ptr [reg_base+2], dx
+                add     ax, 1023
+                adc     dx, 0
+                mov     cx, 10
+@@kb1:          shr     dx, 1
+                rcr     ax, 1
+                loop    @@kb1
+                mov     [xms_kb], ax
+                mov     ax, [reg_paras]
+                mov     cx, NSESS
+                mul     cx                      ; DX:AX = paragraphes des zones
+                add     ax, 63
+                adc     dx, 0
+                mov     cx, 6
+@@kb2:          shr     dx, 1
+                rcr     ax, 1
+                loop    @@kb2
+                add     [xms_kb], ax
+                mov     dx, [xms_kb]
+                mov     ah, 09h
+                call    dword ptr [xms_entry]
+                cmp     ax, 1
+                je      @@alloc_ok
+                mov     dx, offset msg_xmsfull
+                jmp     fail
+@@alloc_ok:     mov     [xms_handle], dx
 
                 ; segments dans le bloc de parametres d'EXEC
                 mov     [parmblk+4], cs
@@ -1132,7 +972,7 @@ install:        cld
                 ; message
                 mov     dx, offset msg_ok1
                 call    print
-                mov     ax, [part_paras]
+                mov     ax, [reg_paras]
                 mov     cl, 6
                 shr     ax, cl
                 call    print_dec
@@ -1145,43 +985,59 @@ install:        cld
                 call    print_dec
                 mov     dx, offset msg_ok3
                 call    print
-                cmp     byte ptr [use_xms], 0
-                je      @@m_conv
-                mov     dx, offset msg_xms1
-                call    print
                 mov     ax, [xms_kb]
                 call    print_dec
-                mov     dx, offset msg_xms2
+                mov     dx, offset msg_ok4
                 call    print
-                jmp     short @@m_end
-@@m_conv:       mov     dx, offset msg_conv
-                call    print
-@@m_end:
+
                 mov     dx, [res_paras]
                 mov     ax, 3100h
                 int     21h
 
-fail_strat:     push    dx
-                call    restore_strat
-                pop     dx
-fail_xms:       cmp     byte ptr [use_xms], 0
-                je      fail
-                push    dx
-                mov     dx, [xms_handle]
-                mov     ah, 0Ah
-                call    dword ptr [xms_entry]
-                pop     dx
 fail:           call    print
                 mov     ax, 4C01h
                 int     21h
 
-restore_strat:  mov     ax, 5801h
-                mov     bx, [old_strat]
-                int     21h
-                mov     ax, 5803h
-                mov     bl, [old_link]
-                xor     bh, bh
-                int     21h
+; Zone des consoles = le dernier bloc de la memoire conventionnelle (celui qui
+; va jusqu'au sommet, 9FFFh ou A000h).
+;  - MULTIDOS charge en bas : c'est notre propre bloc ; la zone commence juste
+;    apres la partie residente.
+;  - MULTIDOS charge en haut (LH) : ce bloc doit etre libre.
+; CF = 1 si impossible.
+find_region:    mov     ax, [first_mcb]
+@@l:            mov     es, ax
+                mov     bl, es:[0]
+                cmp     bl, 'M'
+                je      @@ok
+                cmp     bl, 'Z'
+                jne     @@bad
+@@ok:           mov     dx, ax
+                add     dx, es:[3]
+                inc     dx                      ; DX = bloc suivant
+                cmp     dx, 9FFFh
+                jae     @@last
+                cmp     bl, 'Z'
+                je      @@bad
+                mov     ax, dx
+                jmp     @@l
+@@last:         ; ES = dernier bloc bas, de AX a DX
+                mov     bx, es:[1]
+                mov     cx, cs
+                cmp     bx, cx
+                jne     @@notus
+                mov     ax, cx                  ; notre bloc : la zone commence
+                add     ax, [res_paras]         ; apres la partie residente
+                jmp     short @@set
+@@notus:        test    bx, bx
+                jnz     @@bad                   ; occupe par un autre programme
+@@set:          mov     [reg_seg], ax
+                sub     dx, ax
+                mov     [reg_paras], dx
+                cmp     dx, 1000h               ; au moins 64 Ko
+                jb      @@bad
+                clc
+                ret
+@@bad:          stc
                 ret
 
 ; ZF = 1 si une copie de MULTIDOS de cette version est residente ; ES = son
@@ -1220,23 +1076,10 @@ unload:         call    find_res
                 jmp     @@vc
 @@hooked:       mov     dx, offset msg_hooked
                 jmp     fail
-@@vc_ok:        ; blocs PSP racine des consoles 2 a 4 (souvent en memoire superieure)
-                mov     bx, offset sess + S_SIZE + S_SEG
-                mov     cx, NSESS-1
-@@fp:           mov     es, [res_seg]
-                mov     ax, es:[bx]
-                mov     es, ax
-                mov     ah, 49h
-                int     21h
-                add     bx, S_SIZE
-                loop    @@fp
-                mov     es, [res_seg]
+@@vc_ok:        mov     es, [res_seg]
                 cli
                 mov     byte ptr es:[in_switch], 1      ; plus de bascule
                 mov     byte ptr es:[pending], 0FFh
-                mov     word ptr [far_ptr], offset unload_core
-                mov     word ptr [far_ptr+2], es
-                call    dword ptr [far_ptr]
                 ; anciens vecteurs
                 mov     si, offset vec_tab
 @@rv:           mov     al, [si]
@@ -1251,10 +1094,8 @@ unload:         call    find_res
                 pop     ds
                 add     si, 5
                 jmp     @@rv
-@@rv_done:      ; XMS
+@@rv_done:      ; XMS : les consoles 2 a 4 disparaissent avec leur sauvegarde
                 mov     es, [res_seg]
-                cmp     byte ptr es:[use_xms], 0
-                je      @@noxms
                 mov     ax, word ptr es:[xms_entry]
                 mov     word ptr [far_ptr], ax
                 mov     ax, word ptr es:[xms_entry+2]
@@ -1262,7 +1103,7 @@ unload:         call    find_res
                 mov     dx, es:[xms_handle]
                 mov     ah, 0Ah
                 call    dword ptr [far_ptr]
-@@noxms:        ; environnement et programme residant
+                ; environnement et programme residant
                 mov     es, [res_seg]
                 mov     ax, es:[env_seg]
                 mov     es, ax
@@ -1348,9 +1189,8 @@ find_comspec:   push    ds
 @@done:          pop     ds
                 ret
 
-; Arguments : /Q (desinstaller) et taille de partition en Ko
+; Argument : /Q (desinstaller)
 parse_args:     mov     si, 81h
-                xor     ax, ax
 @@sp:           mov     bl, [si]
                 inc     si
                 cmp     bl, ' '
@@ -1358,32 +1198,12 @@ parse_args:     mov     si, 81h
                 cmp     bl, 9
                 je      @@sp
                 cmp     bl, '/'
-                jne     @@dig
+                jne     @@ret
                 mov     bl, [si]
                 and     bl, 0DFh                ; majuscule
                 cmp     bl, 'Q'
                 jne     @@ret
                 mov     byte ptr [opt_q], 1
-                ret
-@@dig:          cmp     bl, '0'
-                jb      @@end
-                cmp     bl, '9'
-                ja      @@end
-                mov     cx, 10
-                mul     cx
-                sub     bl, '0'
-                xor     bh, bh
-                add     ax, bx
-                mov     bl, [si]
-                inc     si
-                jmp     @@dig
-@@end:          test    ax, ax
-                jz      @@ret
-                cmp     ax, 576
-                ja      @@ret
-                mov     cl, 6                   ; Ko -> paragraphes
-                shl     ax, cl
-                mov     [part_arg], ax
 @@ret:          ret
 
 ; vecteur, adresse de l'ancien vecteur, nouveau gestionnaire
@@ -1401,36 +1221,31 @@ vec_tab         db      08h
 
 dosmajor        db      0
 opt_q           db      0
+first_mcb       dw      0
 res_paras       dw      0
-keep_paras      dw      0
-free_max        dw      0
-part_paras      dw      0
-part_arg        dw      0
 xms_kb          dw      0
-old_strat       dw      0
-old_link        db      0
 res_seg         dw      0
 far_ptr         dd      0
 str_comspec     db      'COMSPEC='
 str_defcom      db      'C:\COMMAND.COM',0
 str_defcom_len  equ     $-str_defcom
 
-msg_hello       db      'MultiDOS 0.2 - consoles multiples (Ctrl+Alt+F1..F4)',13,10,'$'
+msg_hello       db      'MultiDOS 0.3 - consoles multiples (Ctrl+Alt+F1..F4)',13,10,'$'
 msg_ver         db      'DOS 3.0 ou plus requis.',13,10,'$'
 msg_already     db      'MultiDOS est d',82h,'j',85h,' install',82h,'.',13,10,'$'
 msg_sda         db      'Zone SDA de DOS introuvable ou trop grande.',13,10,'$'
-msg_mem         db      'M',82h,'moire insuffisante.',13,10,'$'
-msg_part        db      'Partitions trop grandes pour la m',82h,'moire libre.',13,10,'$'
 msg_doskey      db      'DOSKEY est d',82h,'j',85h,' charg',82h,' : il serait partag',82h,' par toutes les consoles',13,10
                 db      'et m',82h,'langerait leurs saisies. Lancez MULTIDOS avant DOSKEY',13,10
                 db      '(dans AUTOEXEC.BAT), puis DOSKEY dans chaque console.',13,10,'$'
-msg_ok1         db      'Install',82h,'. Consoles 2 ',85h,' 4 : $'
-msg_ok2         db      ' Ko chacune. R',82h,'sident : $'
-msg_ok3         db      ' Ko.',13,10,'$'
-msg_xms1        db      'Sauvegardes des consoles en XMS ($'
-msg_xms2        db      ' Ko).',13,10,'$'
-msg_conv        db      'Pas de XMS : sauvegardes en m',82h,'moire conventionnelle.',13,10,'$'
-msg_notinst     db      'MultiDOS 0.2 n''est pas install',82h,'.',13,10,'$'
+msg_noxms       db      'MultiDOS a besoin de m',82h,'moire XMS (HIMEM.SYS).',13,10,'$'
+msg_xmsfull     db      'Pas assez de m',82h,'moire XMS libre.',13,10,'$'
+msg_region      db      'Pas de m',82h,'moire conventionnelle libre en haut de la m',82h,'moire',13,10
+                db      '(un programme y est d',82h,'j',85h,' charg',82h,').',13,10,'$'
+msg_ok1         db      'Install',82h,'. M',82h,'moire de chaque console : $'
+msg_ok2         db      ' Ko. R',82h,'sident : $'
+msg_ok3         db      ' Ko. XMS : $'
+msg_ok4         db      ' Ko.',13,10,'$'
+msg_notinst     db      'MultiDOS 0.3 n''est pas install',82h,'.',13,10,'$'
 msg_notc1       db      'Lancez MULTIDOS /Q depuis la console 1 (Ctrl+Alt+F1).',13,10,'$'
 msg_hooked      db      'Impossible : un programme charg',82h,' apr',8Ah,'s MultiDOS a d',82h,'tourn',82h,13,10
                 db      'les m',88h,'mes interruptions. D',82h,'chargez-le d',27h,'abord.',13,10,'$'
