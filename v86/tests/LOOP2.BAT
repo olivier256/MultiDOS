@@ -1,0 +1,8 @@
+@ECHO OFF
+REM Deuxieme boucle, autres fichiers
+:A
+COPY C:\DOS\EDIT.COM C:\TEMP\Z.TMP > NUL
+FC /B C:\DOS\EDIT.COM C:\TEMP\Z.TMP > NUL
+IF ERRORLEVEL 1 ECHO *** DIFFERENCE ***
+ECHO +
+GOTO A

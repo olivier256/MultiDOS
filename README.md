@@ -94,26 +94,25 @@ seule FAT et un seul cache.
 
 ## Compilation
 
-Les sources sont écrites pour **Turbo Assembler** (TASM 4.x ou 5.x, avec
-TLINK). Dans la VM DOS, avec TASM et TLINK dans le PATH :
+Les sources sont écrites pour **Microsoft Macro Assembler 6.00** (ML, avec le
+LINK 5.x qui l'accompagne). Dans la VM DOS, avec ML et LINK dans le PATH :
 
 ```
 cd RM16
 BUILD
 ```
 
-ce qui revient à :
+ce qui revient, pour chaque programme, à :
 
 ```
-tasm /m multidos.asm
-tlink /t multidos.obj
+ml /c multidos.asm
+link /tiny multidos.obj,multidos.com,nul,,nul;
 ```
-
-`/m` autorise plusieurs passes (références en avant) et `/t` produit un `.COM`.
-Le TLINK de Turbo C 2.0 convient aussi.
 
 Les binaires (`rm16/MULTIDOS.COM` et ceux de `rm16/tests/`) sont fournis déjà
-compilés : il suffit de les copier dans la VM.
+compilés : il suffit de les copier dans la VM. Jusqu'à la v0.3, les sources
+étaient pour Turbo Assembler (voir l'historique Git) ; le code produit est le
+même.
 
 ## Programmes de test (`rm16/tests/`)
 

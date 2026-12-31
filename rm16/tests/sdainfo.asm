@@ -1,7 +1,6 @@
 ; SDAINFO.COM - affiche l'adresse et les tailles de la SDA (INT 21h/5D06h)
         .model  tiny
         .code
-        locals  @@
         org 100h
 start:
         push ds
@@ -33,27 +32,27 @@ start:
         call pr
         mov ax, 4C00h
         int 21h
-pr:     mov ah, 9
+pr:             mov ah, 9
         int 21h
         ret
-pc:     mov ah, 2
+pc:             mov ah, 2
         int 21h
         ret
-hex:    mov cx, 4
-@@h:	push cx
+hex:            mov cx, 4
+hex_h:          push cx
         mov cl, 4
         rol ax, cl
         push ax
         and al, 0Fh
         add al, '0'
         cmp al, '9'
-        jbe @@p
+        jbe hex_p
         add al, 7
-@@p:	mov dl, al
+hex_p:          mov dl, al
         call pc
         pop ax
         pop cx
-        loop @@h
+        loop hex_h
         ret
 sseg    dw 0
 soff    dw 0

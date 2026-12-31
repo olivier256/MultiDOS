@@ -2,10 +2,9 @@
 ; Une touche arrete le programme.
         .model  tiny
         .code
-        locals  @@
         org 100h
-start:  xor bp, bp
-@@loop:	mov ax, bp
+start:          xor bp, bp
+start_loop:     mov ax, bp
         call pdec
         mov dl, ' '
         mov ah, 2
@@ -14,24 +13,24 @@ start:  xor bp, bp
         mov ah, 0Bh            ; touche ?
         int 21h
         test al, al
-        jz @@loop
+        jz start_loop
         mov ah, 8
         int 21h
         mov ax, 4C00h
         int 21h
-pdec:   xor cx, cx
+pdec:           xor cx, cx
         mov bx, 10
-@@d1:	xor dx, dx
+pdec_d1:        xor dx, dx
         div bx
         push dx
         inc cx
         test ax, ax
-        jnz @@d1
-@@d2:	pop dx
+        jnz pdec_d1
+pdec_d2:        pop dx
         add dl, '0'
         mov ah, 2
         int 21h
-        loop @@d2
+        loop pdec_d2
         ret
 
         end     start

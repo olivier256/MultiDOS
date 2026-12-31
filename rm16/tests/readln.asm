@@ -2,7 +2,6 @@
 ; l'attente : teste la bascule par INT 28h) puis la reaffiche.
         .model  tiny
         .code
-        locals  @@
         org 100h
 start:
         mov dx, offset prompt

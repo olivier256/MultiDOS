@@ -18,13 +18,12 @@
 ;    - la "zone des consoles" : la memoire conventionnelle libre au moment de
 ;      l'installation (en haut de la memoire), chaine des MCB comprise.
 ;
-;  Assemblage (Turbo Assembler) : tasm /m multidos.asm
-;                                tlink /t multidos.obj
+;  Assemblage (Microsoft Macro Assembler 6.00) : ml /c multidos.asm
+;                                  link /tiny multidos.obj,multidos.com;
 ; =============================================================================
 
         .model  tiny
         .code
-        locals  @@
         org     100h
 
 NSESS           equ     4               ; nombre de consoles
@@ -123,7 +122,7 @@ msg_noexec      db      13,10,'MultiDOS : impossible de lancer COMMAND.COM.',13,
 
                 even
 istack          dw      512 dup (0)     ; pile interne (des IRQ peuvent s'y
-istack_top:                             ; empiler pendant les copies XMS)
+istack_top:     ; empiler pendant les copies XMS)
 
 ; PSP racine + pile des consoles 2 a 4 (alignes sur un paragraphe a
 ; l'installation)
@@ -148,9 +147,9 @@ scr_seg:        push    ds
                 pop     ds
                 cmp     al, 7
                 mov     ax, 0B800h
-                jne     @@ok
+                jne     scr_seg_ok
                 mov     ax, 0B000h
-@@ok:           ret
+scr_seg_ok:     ret
 
 ; Transfert entre la memoire vive et le bloc d'etat d'une console, en XMS.
 ;   AL = console (NSESS = instantane propre), SI = position dans le bloc,
@@ -163,14 +162,14 @@ xfer:           push    ax
                 push    si
                 push    di
                 push    es
-                jcxz    @@none
+                jcxz    xfer_none
                 mov     bl, dh                  ; BL = sens
                 xor     ah, ah
                 mul     word ptr [blk_size]
                 add     ax, si
                 adc     dx, 0                   ; DX:AX = position dans le handle
                 cmp     bl, X_SAVE
-                jne     @@load
+                jne     xfer_load
                 inc     cx                      ; XMS : longueur paire ; lire un
                 and     cx, 0FFFEh              ; octet de trop est sans danger
                 mov     word ptr [mv_len], cx
@@ -183,10 +182,10 @@ xfer:           push    ax
                 mov     word ptr [mv_dst_off], ax
                 mov     word ptr [mv_dst_off+2], dx
                 call    xms_move
-@@none:         jmp     @@ret
-@@load:         mov     bx, cx                  ; longueur demandee
+xfer_none:      jmp     xfer_ret
+xfer_load:      mov     bx, cx                  ; longueur demandee
                 and     cx, 0FFFEh              ; partie paire, copiee directement
-                jcxz    @@tail
+                jcxz    xfer_tail
                 mov     word ptr [mv_len], cx
                 mov     word ptr [mv_len+2], 0
                 push    bx
@@ -199,8 +198,8 @@ xfer:           push    ax
                 mov     word ptr [mv_dst_off], di
                 mov     word ptr [mv_dst_off+2], es
                 call    xms_move
-@@tail:         test    bl, 1                   ; longueur impaire : dernier octet
-                jz      @@ret
+xfer_tail:      test    bl, 1                   ; longueur impaire : dernier octet
+                jz      xfer_ret
                 add     ax, cx
                 adc     dx, 0
                 mov     word ptr [mv_len], 2
@@ -216,7 +215,7 @@ xfer:           push    ax
                 mov     al, byte ptr [mv_tail]
                 add     di, cx
                 mov     es:[di], al
-@@ret:          pop     es
+xfer_ret:       pop     es
                 pop     di
                 pop     si
                 pop     dx
@@ -234,10 +233,10 @@ reg_xfer:       push    ax
                 xor     ah, ah
                 mul     word ptr [reg_paras]    ; DX:AX = k * paragraphes
                 mov     ch, 4
-@@x16:          shl     ax, 1                   ; * 16 -> octets
+reg_xfer_x16:   shl     ax, 1                   ; * 16 -> octets
                 rcl     dx, 1
                 dec     ch
-                jnz     @@x16
+                jnz     reg_xfer_x16
                 add     ax, word ptr [reg_base]
                 adc     dx, word ptr [reg_base+2]
                 mov     bx, word ptr [reg_bytes]
@@ -246,7 +245,7 @@ reg_xfer:       push    ax
                 mov     word ptr [mv_len+2], bx
                 mov     bx, [xms_handle]
                 cmp     cl, X_SAVE
-                jne     @@load
+                jne     reg_xfer_load
                 mov     word ptr [mv_src_h], 0
                 mov     word ptr [mv_src_off], 0
                 mov     cx, [reg_seg]
@@ -254,15 +253,15 @@ reg_xfer:       push    ax
                 mov     [mv_dst_h], bx
                 mov     word ptr [mv_dst_off], ax
                 mov     word ptr [mv_dst_off+2], dx
-                jmp     short @@go
-@@load:         mov     [mv_src_h], bx
+                jmp     short reg_xfer_go
+reg_xfer_load:  mov     [mv_src_h], bx
                 mov     word ptr [mv_src_off], ax
                 mov     word ptr [mv_src_off+2], dx
                 mov     word ptr [mv_dst_h], 0
                 mov     word ptr [mv_dst_off], 0
                 mov     cx, [reg_seg]
                 mov     word ptr [mv_dst_off+2], cx
-@@go:           call    xms_move
+reg_xfer_go:    call    xms_move
                 pop     dx
                 pop     cx
                 pop     bx
@@ -289,9 +288,9 @@ xms_move:       push    ax
 int9:           push    ax
                 in      al, 60h
                 cmp     al, 3Bh                 ; F1 (enfoncement)
-                jb      @@chain
+                jb      int9_chain
                 cmp     al, 3Bh+NSESS-1
-                ja      @@chain
+                ja      int9_chain
                 push    ds
                 push    ax
                 xor     ax, ax
@@ -301,12 +300,12 @@ int9:           push    ax
                 cmp     al, 0Ch
                 pop     ax
                 pop     ds
-                jne     @@chain
+                jne     int9_chain
                 sub     al, 3Bh
                 cmp     al, cs:[cur]
-                je      @@eat
+                je      int9_eat
                 mov     cs:[pending], al
-@@eat:           in      al, 61h                 ; acquitte le clavier (XT)
+int9_eat:       in      al, 61h                 ; acquitte le clavier (XT)
                 mov     ah, al
                 or      al, 80h
                 out     61h, al
@@ -316,7 +315,7 @@ int9:           push    ax
                 out     20h, al
                 pop     ax
                 iret
-@@chain:         pop     ax
+int9_chain:     pop     ax
                 jmp     dword ptr cs:[old9]
 
 ; BIOS video et disque : on compte les appels en cours pour ne pas basculer
@@ -341,17 +340,17 @@ int13:          inc     byte ptr cs:[busy]
 int8:           pushf
                 call    dword ptr cs:[old8]           ; BIOS (compteur + EOI)
                 cmp     byte ptr cs:[pending], 0FFh
-                je      @@ret
+                je      int8_ret
                 cmp     byte ptr cs:[in_switch], 0
-                jne     @@ret
+                jne     int8_ret
                 push    ax
                 push    ds
                 push    si
                 lds     si, cs:[sda_ptr]
                 cmp     word ptr [si], 0            ; ErrorMode et InDOS a zero
-                jne     @@no
+                jne     int8_no
                 cmp     byte ptr cs:[busy], 0
-                jne     @@no
+                jne     int8_no
                 mov     al, 0Bh                 ; lit l'ISR du PIC maitre
                 out     20h, al
                 in      al, 20h
@@ -359,44 +358,44 @@ int8:           pushf
                 mov     al, 0Ah                 ; remet le PIC en lecture IRR
                 out     20h, al
                 test    ah, ah                  ; autre IRQ en cours ?
-                jnz     @@no
+                jnz     int8_no
                 pop     si
                 pop     ds
                 pop     ax
                 call    switch_now
                 iret
-@@no:            pop     si
+int8_no:        pop     si
                 pop     ds
                 pop     ax
-@@ret:           iret
+int8_ret:       iret
 
 ; Attente DOS (INT 28h) : DOS attend une touche, InDOS vaut 1 ; on peut
 ; basculer en echangeant toute la SDA (piles internes comprises)
 int28:          pushf
                 call    dword ptr cs:[old28]
                 cmp     byte ptr cs:[pending], 0FFh
-                je      @@ret
+                je      int28_ret
                 cmp     byte ptr cs:[in_switch], 0
-                jne     @@ret
+                jne     int28_ret
                 push    ax
                 push    ds
                 push    si
                 lds     si, cs:[sda_ptr]
                 cmp     byte ptr [si], 0            ; ErrorMode
-                jne     @@no
+                jne     int28_no
                 cmp     byte ptr [si+1], 1          ; InDOS <= 1
-                ja      @@no
+                ja      int28_no
                 cmp     byte ptr cs:[busy], 0
-                jne     @@no
+                jne     int28_no
                 pop     si
                 pop     ds
                 pop     ax
                 call    switch_now
                 iret
-@@no:            pop     si
+int28_no:       pop     si
                 pop     ds
                 pop     ax
-@@ret:           iret
+int28_ret:      iret
 
 ; Pour les nouvelles consoles, tant que COMMAND.COM n'a pas installe les siens
 new23:          iret
@@ -427,7 +426,7 @@ switch_now:     push    ax
                 mov     al, [pending]
                 mov     byte ptr [pending], 0FFh
                 cmp     al, [cur]
-                je      @@same
+                je      switch_now_same
                 mov     [target], al
 
                 mov     al, [cur]
@@ -440,24 +439,24 @@ switch_now:     push    ax
                 cld
 
                 cmp     byte ptr [bx+S_STATE], ST_DEAD
-                jne     @@save
+                jne     switch_now_save
                 mov     byte ptr [bx+S_STATE], ST_FREE
                 call    ivt_clean               ; sa zone est simplement oubliee
-                jmp     short @@saved
-@@save:         call    save_ctx
-@@saved:        mov     al, [target]
+                jmp     short switch_now_saved
+switch_now_save: call    save_ctx
+switch_now_saved: mov     al, [target]
                 call    sess_ptr
                 cmp     byte ptr [bx+S_STATE], ST_FREE
-                jne     @@restore
+                jne     switch_now_restore
                 call    init_ctx
-                jmp     short @@go
-@@restore:      call    restore_ctx
-@@go:           mov     al, [target]
+                jmp     short switch_now_go
+switch_now_restore: call    restore_ctx
+switch_now_go:  mov     al, [target]
                 mov     [cur], al
                 call    sess_ptr
                 mov     ss, [bx+S_SS]
                 mov     sp, [bx+S_SP]
-@@same:         mov     byte ptr [in_switch], 0
+switch_now_same: mov     byte ptr [in_switch], 0
                 pop     es
                 pop     ds
                 pop     bp
@@ -474,16 +473,16 @@ save_ctx:       mov     dh, X_SAVE
                 les     di, [sda_ptr]
                 mov     byte ptr [bx+S_FULL], 0
                 cmp     byte ptr es:[di+1], 0   ; InDOS
-                je      @@min
+                je      save_ctx_min
                 mov     byte ptr [bx+S_FULL], 1
                 les     di, [sda_fptr]
                 mov     cx, [sda_flen]
                 mov     si, [off_sda]
-                jmp     short @@sda
-@@min:          mov     cx, [sda_min]
+                jmp     short save_ctx_sda
+save_ctx_min:   mov     cx, [sda_min]
                 mov     si, [off_sda]
                 add     si, [sda_pre]
-@@sda:          call    xfer
+save_ctx_sda:   call    xfer
                 call    ctx_common
                 push    ax
                 call    scr_seg
@@ -531,16 +530,16 @@ ivt_clean:      push    ax
 restore_ctx:    mov     dh, X_LOAD
                 call    reg_xfer                ; d'abord sa memoire
                 cmp     byte ptr [bx+S_FULL], 0
-                je      @@min
+                je      restore_ctx_min
                 les     di, [sda_fptr]
                 mov     cx, [sda_flen]
                 mov     si, [off_sda]
-                jmp     short @@sda
-@@min:          les     di, [sda_ptr]
+                jmp     short restore_ctx_sda
+restore_ctx_min: les     di, [sda_ptr]
                 mov     cx, [sda_min]
                 mov     si, [off_sda]
                 add     si, [sda_pre]
-@@sda:          call    xfer
+restore_ctx_sda: call    xfer
                 call    ctx_common              ; dont ses vecteurs
                 push    ax
                 call    scr_seg                 ; d'apres le mode video restaure
@@ -637,19 +636,19 @@ last_type:      push    bx
                 mov     bx, [reg_seg]
                 mov     cx, [reg_paras]
                 add     cx, bx                  ; CX = fin de la zone
-@@l:            mov     es, bx
+last_type_l:    mov     es, bx
                 mov     al, es:[0]
                 cmp     al, 'Z'
-                je      @@ret
+                je      last_type_ret
                 cmp     al, 'M'
-                jne     @@def                   ; chaine abimee
+                jne     last_type_def                   ; chaine abimee
                 add     bx, es:[3]
                 inc     bx
                 cmp     bx, cx
-                jb      @@l
-                jmp     short @@ret             ; dernier bloc de la zone : 'M'
-@@def:          mov     al, 'Z'
-@@ret:          pop     es
+                jb      last_type_l
+                jmp     short last_type_ret             ; dernier bloc de la zone : 'M'
+last_type_def:  mov     al, 'Z'
+last_type_ret:  pop     es
                 pop     cx
                 pop     bx
                 ret
@@ -715,16 +714,16 @@ session_start:  sti
                 mov     ds, ax
                 mov     es, ax
                 mov     dx, offset msg_end
-                jnc     @@msg
+                jnc     session_start_msg
                 mov     dx, offset msg_noexec
-@@msg:           mov     ah, 9
+session_start_msg: mov     ah, 9
                 int     21h
                 ; rend les handles herites
                 mov     bx, 4
-@@close:         mov     ah, 3Eh
+session_start_close: mov     ah, 3Eh
                 int     21h
                 dec     bx
-                jns     @@close
+                jns     session_start_close
                 ; console morte : retour a la console 1
                 pop     ax
                 cli
@@ -732,8 +731,8 @@ session_start:  sti
                 mov     byte ptr [bx+S_STATE], ST_DEAD
                 mov     byte ptr [pending], 0
                 sti
-@@hang:          hlt
-                jmp     @@hang
+session_start_hang: hlt
+                jmp     session_start_hang
 
 resident_end:
 
@@ -748,48 +747,48 @@ install:        cld
                 int     21h
                 mov     [dosmajor], al
                 cmp     al, 3
-                jae     @@v_ok
+                jae     install_v_ok
                 mov     dx, offset msg_ver
                 jmp     fail
-@@v_ok:         call    parse_args
+install_v_ok:   call    parse_args
                 cmp     byte ptr [opt_q], 0
-                je      @@inst
+                je      install_inst
                 jmp     unload
-@@inst:
+install_inst:
                 ; deja installe ?
                 call    find_res
-                jne     @@not_inst
+                jne     install_not_inst
                 mov     dx, offset msg_already
                 jmp     fail
-@@not_inst:
+install_not_inst:
                 ; SDA
                 push    ds
                 mov     ax, 5D06h
                 int     21h
                 mov     ax, ds
                 pop     ds
-                jnc     @@sda_ok
+                jnc     install_sda_ok
                 mov     dx, offset msg_sda
                 jmp     fail
-@@sda_ok:       mov     word ptr [sda_ptr], si
+install_sda_ok: mov     word ptr [sda_ptr], si
                 mov     word ptr [sda_ptr+2], ax
                 cmp     cx, dx                  ; full = max, min = min
-                jae     @@sda_ord
+                jae     install_sda_ord
                 xchg    cx, dx
-@@sda_ord:      mov     [sda_full], cx
+install_sda_ord: mov     [sda_full], cx
                 mov     [sda_min], dx
                 cmp     cx, 4000h
-                jbe     @@sda_sz
+                jbe     install_sda_sz
                 mov     dx, offset msg_sda
                 jmp     fail
-@@sda_sz:
+install_sda_sz:
                 ; MS-DOS 4-6 (et FreeDOS, qui l'imite) range le tampon de saisie
                 ; de INT 21h/0Ah juste avant la SDA (DS:01FBh, SDA en DS:0320h),
                 ; hors de la zone annoncee par 5D06h : on l'echange aussi
                 cmp     word ptr [sda_ptr], 0320h
-                jne     @@pre_ok
+                jne     install_pre_ok
                 mov     word ptr [sda_pre], 0320h-01FBh
-@@pre_ok:       mov     ax, word ptr [sda_ptr]
+install_pre_ok: mov     ax, word ptr [sda_ptr]
                 sub     ax, [sda_pre]
                 mov     word ptr [sda_fptr], ax
                 mov     ax, word ptr [sda_ptr+2]
@@ -810,9 +809,9 @@ install:        cld
                 xor     ah, ah
                 mov     cx, 58h
                 cmp     byte ptr [dosmajor], 4
-                jae     @@cds4
+                jae     install_cds4
                 mov     cx, 51h
-@@cds4:         mul     cx
+install_cds4:   mul     cx
                 mov     [cds_len], ax
                 mov     [our_psp], cs
                 mov     ax, ds:[2Ch]
@@ -823,18 +822,18 @@ install:        cld
                 mov     ax, 4800h
                 int     2Fh
                 test    al, al
-                jz      @@no_dk
+                jz      install_no_dk
                 mov     dx, offset msg_doskey
                 jmp     fail
-@@no_dk:
+install_no_dk:
                 ; XMS obligatoire
                 mov     ax, 4300h
                 int     2Fh
                 cmp     al, 80h
-                je      @@xms_ok
+                je      install_xms_ok
                 mov     dx, offset msg_noxms
                 jmp     fail
-@@xms_ok:       mov     ax, 4310h
+install_xms_ok: mov     ax, 4310h
                 int     2Fh
                 mov     word ptr [xms_entry], bx
                 mov     word ptr [xms_entry+2], es
@@ -863,22 +862,22 @@ install:        cld
                 add     ax, bx                  ; AX = premier bloc aligne
                 mov     bx, offset sess + S_SIZE + S_SEG
                 mov     cx, NSESS-1
-@@root:         mov     [bx], ax
+install_root:   mov     [bx], ax
                 add     ax, PSPBLK
                 add     bx, S_SIZE
-                loop    @@root
+                loop    install_root
 
                 ; zone des consoles : le dernier bloc de la memoire conventionnelle
                 call    find_region
-                jnc     @@reg_ok
+                jnc     install_reg_ok
                 mov     dx, offset msg_region
                 jmp     fail
-@@reg_ok:       mov     ax, [reg_paras]
+install_reg_ok: mov     ax, [reg_paras]
                 xor     dx, dx
                 mov     cx, 4
-@@rb:           shl     ax, 1
+install_rb:     shl     ax, 1
                 rcl     dx, 1
-                loop    @@rb
+                loop    install_rb
                 mov     word ptr [reg_bytes], ax
                 mov     word ptr [reg_bytes+2], dx
 
@@ -891,9 +890,9 @@ install:        cld
                 add     ax, 1023
                 adc     dx, 0
                 mov     cx, 10
-@@kb1:          shr     dx, 1
+install_kb1:    shr     dx, 1
                 rcr     ax, 1
-                loop    @@kb1
+                loop    install_kb1
                 mov     [xms_kb], ax
                 mov     ax, [reg_paras]
                 mov     cx, NSESS
@@ -901,18 +900,18 @@ install:        cld
                 add     ax, 63
                 adc     dx, 0
                 mov     cx, 6
-@@kb2:          shr     dx, 1
+install_kb2:    shr     dx, 1
                 rcr     ax, 1
-                loop    @@kb2
+                loop    install_kb2
                 add     [xms_kb], ax
                 mov     dx, [xms_kb]
                 mov     ah, 09h
                 call    dword ptr [xms_entry]
                 cmp     ax, 1
-                je      @@alloc_ok
+                je      install_alloc_ok
                 mov     dx, offset msg_xmsfull
                 jmp     fail
-@@alloc_ok:     mov     [xms_handle], dx
+install_alloc_ok: mov     [xms_handle], dx
 
                 ; segments dans le bloc de parametres d'EXEC
                 mov     [parmblk+4], cs
@@ -933,15 +932,15 @@ install:        cld
 
                 ; detournement des interruptions
                 mov     si, offset vec_tab
-@@hk:           mov     al, [si]
+install_hk:     mov     al, [si]
                 cmp     al, 0FFh
-                je      @@hk_done
+                je      install_hk_done
                 mov     di, [si+1]
                 mov     dx, [si+3]
                 call    hook
                 add     si, 5
-                jmp     @@hk
-@@hk_done:
+                jmp     install_hk
+install_hk_done:
                 ; instantane des vecteurs, avec nos INT 23h/24h : on les installe
                 ; un instant, on copie la table, puis on remet les anciens
                 xor     ax, ax
@@ -1011,39 +1010,39 @@ find_region:    int     12h                     ; AX = Ko de memoire conventionn
                 dec     ax                      ; le MCB de liaison vers la memoire
                 mov     [conv_top], ax          ; superieure est juste en dessous
                 mov     ax, [first_mcb]
-@@l:            mov     es, ax
+find_region_l:  mov     es, ax
                 mov     bl, es:[0]
                 cmp     bl, 'M'
-                je      @@ok
+                je      find_region_ok
                 cmp     bl, 'Z'
-                jne     @@bad
-@@ok:           mov     dx, ax
+                jne     find_region_bad
+find_region_ok: mov     dx, ax
                 add     dx, es:[3]
                 inc     dx                      ; DX = bloc suivant
                 cmp     dx, [conv_top]
-                jae     @@last
+                jae     find_region_last
                 cmp     bl, 'Z'
-                je      @@bad
+                je      find_region_bad
                 mov     ax, dx
-                jmp     @@l
-@@last:         ; ES = dernier bloc bas, de AX a DX
+                jmp     find_region_l
+find_region_last: ; ES = dernier bloc bas, de AX a DX
                 mov     bx, es:[1]
                 mov     cx, cs
                 cmp     bx, cx
-                jne     @@notus
+                jne     find_region_notus
                 mov     ax, cx                  ; notre bloc : la zone commence
                 add     ax, [res_paras]         ; apres la partie residente
-                jmp     short @@set
-@@notus:        test    bx, bx
-                jnz     @@bad                   ; occupe par un autre programme
-@@set:          mov     [reg_seg], ax
+                jmp     short find_region_set
+find_region_notus: test    bx, bx
+                jnz     find_region_bad                   ; occupe par un autre programme
+find_region_set: mov     [reg_seg], ax
                 sub     dx, ax
                 mov     [reg_paras], dx
                 cmp     dx, 1000h               ; au moins 64 Ko
-                jb      @@bad
+                jb      find_region_bad
                 clc
                 ret
-@@bad:          stc
+find_region_bad: stc
                 ret
 
 ; ZF = 1 si une copie de MULTIDOS de cette version est residente ; ES = son
@@ -1058,39 +1057,39 @@ find_res:       mov     ax, 3509h
 
 ; ----------------------------------------------------------- MULTIDOS /Q ---
 unload:         call    find_res
-                je      @@found
+                je      unload_found
                 mov     dx, offset msg_notinst
                 jmp     fail
-@@found:        mov     [res_seg], es
+unload_found:   mov     [res_seg], es
                 cmp     byte ptr es:[cur], 0
-                je      @@c1
+                je      unload_c1
                 mov     dx, offset msg_notc1
                 jmp     fail
-@@c1:           ; nos vecteurs doivent etre les derniers installes
+unload_c1:      ; nos vecteurs doivent etre les derniers installes
                 mov     si, offset vec_tab
-@@vc:           mov     al, [si]
+unload_vc:      mov     al, [si]
                 cmp     al, 0FFh
-                je      @@vc_ok
+                je      unload_vc_ok
                 mov     ah, 35h
                 int     21h
                 mov     ax, es
                 cmp     ax, [res_seg]
-                jne     @@hooked
+                jne     unload_hooked
                 cmp     bx, [si+3]
-                jne     @@hooked
+                jne     unload_hooked
                 add     si, 5
-                jmp     @@vc
-@@hooked:       mov     dx, offset msg_hooked
+                jmp     unload_vc
+unload_hooked:  mov     dx, offset msg_hooked
                 jmp     fail
-@@vc_ok:        mov     es, [res_seg]
+unload_vc_ok:   mov     es, [res_seg]
                 cli
                 mov     byte ptr es:[in_switch], 1      ; plus de bascule
                 mov     byte ptr es:[pending], 0FFh
                 ; anciens vecteurs
                 mov     si, offset vec_tab
-@@rv:           mov     al, [si]
+unload_rv:      mov     al, [si]
                 cmp     al, 0FFh
-                je      @@rv_done
+                je      unload_rv_done
                 mov     bx, [si+1]              ; adresse de oldN (meme
                 mov     es, [res_seg]           ; position dans la copie residente)
                 push    ds
@@ -1099,8 +1098,8 @@ unload:         call    find_res
                 int     21h
                 pop     ds
                 add     si, 5
-                jmp     @@rv
-@@rv_done:      ; XMS : les consoles 2 a 4 disparaissent avec leur sauvegarde
+                jmp     unload_rv
+unload_rv_done: ; XMS : les consoles 2 a 4 disparaissent avec leur sauvegarde
                 mov     es, [res_seg]
                 mov     ax, word ptr es:[xms_entry]
                 mov     word ptr [far_ptr], ax
@@ -1140,51 +1139,51 @@ print:          mov     ah, 9
 
 print_dec:      xor     cx, cx
                 mov     bx, 10
-@@d1:            xor     dx, dx
+print_dec_d1:   xor     dx, dx
                 div     bx
                 push    dx
                 inc     cx
                 test    ax, ax
-                jnz     @@d1
-@@d2:            pop     dx
+                jnz     print_dec_d1
+print_dec_d2:   pop     dx
                 add     dl, '0'
                 mov     ah, 2
                 int     21h
-                loop    @@d2
+                loop    print_dec_d2
                 ret
 
 ; Cherche COMSPEC= dans notre environnement
 find_comspec:   push    ds
                 mov     ds, [env_seg]
                 xor     si, si
-@@var:           cmp     byte ptr [si], 0
-                je      @@none
+find_comspec_var: cmp     byte ptr [si], 0
+                je      find_comspec_none
                 mov     di, offset str_comspec
                 mov     cx, 8
                 push    si
-@@cmp:           mov     al, [si]
+find_comspec_cmp: mov     al, [si]
                 cmp     al, cs:[di]
-                jne     @@skip
+                jne     find_comspec_skip
                 inc     si
                 inc     di
-                loop    @@cmp
+                loop    find_comspec_cmp
                 pop     ax                      ; trouve
                 mov     di, offset comspec
                 mov     cx, 79
-@@copy:          lodsb
+find_comspec_copy: lodsb
                 mov     cs:[di], al
                 inc     di
                 test    al, al
-                jz      @@done
-                loop    @@copy
+                jz      find_comspec_done
+                loop    find_comspec_copy
                 mov     byte ptr cs:[di], 0
-                jmp     @@done
-@@skip:          pop     si
-@@adv:           lodsb
+                jmp     find_comspec_done
+find_comspec_skip: pop     si
+find_comspec_adv: lodsb
                 test    al, al
-                jnz     @@adv
-                jmp     @@var
-@@none:          pop     ds
+                jnz     find_comspec_adv
+                jmp     find_comspec_var
+find_comspec_none: pop     ds
                 push    ds
                 push    cs
                 pop     es
@@ -1192,25 +1191,25 @@ find_comspec:   push    ds
                 mov     di, offset comspec
                 mov     cx, str_defcom_len
                 rep     movsb
-@@done:          pop     ds
+find_comspec_done: pop     ds
                 ret
 
 ; Argument : /Q (desinstaller)
 parse_args:     mov     si, 81h
-@@sp:           mov     bl, [si]
+parse_args_sp:  mov     bl, [si]
                 inc     si
                 cmp     bl, ' '
-                je      @@sp
+                je      parse_args_sp
                 cmp     bl, 9
-                je      @@sp
+                je      parse_args_sp
                 cmp     bl, '/'
-                jne     @@ret
+                jne     parse_args_ret
                 mov     bl, [si]
                 and     bl, 0DFh                ; majuscule
                 cmp     bl, 'Q'
-                jne     @@ret
+                jne     parse_args_ret
                 mov     byte ptr [opt_q], 1
-@@ret:          ret
+parse_args_ret: ret
 
 ; vecteur, adresse de l'ancien vecteur, nouveau gestionnaire
 vec_tab         db      08h
