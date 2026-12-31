@@ -269,7 +269,7 @@ pic_m2          db      0
 argc            db      0
 argn            db      0
 
-msg_hello       db      'MultiDOS V86 0.5 (jalon V2 : consoles simultan', 82h, 'es)', 13, 10, '$'
+msg_hello       db      'MultiDOS V86 0.7 (jalon V2 : consoles simultan', 82h, 'es)', 13, 10, '$'
 msg_cpu         db      'Il faut un processeur 386 ou plus.', 13, 10, '$'
 msg_v86         db      'Le processeur est d', 82h, 'j', 85h, ' en mode prot', 82h, 'g', 82h, ' ou V86 : EMM386 ou un autre', 13, 10
                 db      'gestionnaire de m', 82h, 'moire est charg', 82h, '. D', 82h, 'marrez sans lui (menu MULTIDOS).', 13, 10, '$'
@@ -1069,7 +1069,13 @@ gone            db      0               ; la console courante vient de finir
 pending         dw      0               ; IRQ en attente (bit n = IRQ n)
 kmods           db      0               ; Ctrl (1) et Alt (2) enfoncees
 kb_byte         db      0               ; octet du port 60h vu par la console
-kb_valid        db      0               ; ... livre avec l'IRQ 1, pas encore lu
+obf_shown       db      0               ; port 64h a annonce un octet de la file
+kb_valid        db      0
+kb_busy         db      0               ; gestionnaire du clavier en cours
+kb_hsp          dw      0               ; ... qui reviendra sur SS:SP
+kb_hss          dw      0
+kb_con          db      0               ; ... dans cette console
+kb_ticks        db      0               ; ... livre avec l'IRQ 1, pas encore lu
 v_isr1          db      0               ; IRQ 1 virtuelle en cours de traitement
 kq_head         db      0               ; file des octets du clavier
 kq_tail         db      0
@@ -2378,6 +2384,14 @@ ev_irq0:
 ev_nodbg:
                 ENDIF
                 cmp     ecx, 0                  ; horloge : tour de la suivante
+                jne     ev_nokt
+                cmp     byte ptr [kb_busy], 0   ; securite : un gestionnaire du
+                je      ev_nokt                 ; clavier qui ne revient pas par
+                inc     byte ptr [kb_ticks]     ; IRET (programme qui change de
+                cmp     byte ptr [kb_ticks], 9  ; pile) ne bloque pas les
+                jb      ev_nokt                 ; changements de console plus
+                mov     byte ptr [kb_busy], 0   ; d'une demi-seconde
+ev_nokt:        cmp     ecx, 0
                 jne     ev_irq2
                 cmp     byte ptr [n_active], 1
                 jbe     ev_irq2
@@ -2424,7 +2438,22 @@ dl_any:         bsf     eax, eax
                 mov     [kb_byte], al
                 mov     byte ptr [kb_valid], 1
                 mov     byte ptr [v_isr1], 1
+                mov     byte ptr [obf_shown], 0
                 mov     eax, 1
+                call    irq_vec
+                call    reflect
+                ; le gestionnaire du clavier est en cours jusqu'a son IRET
+                ; (pas seulement jusqu'a sa fin d'interruption) : on retient
+                ; la pile sur laquelle il reviendra
+                mov     eax, [ebp+FR_ESP]
+                mov     [kb_hsp], ax
+                mov     ax, word ptr [ebp+FR_SS]
+                mov     [kb_hss], ax
+                mov     al, [cur]
+                mov     [kb_con], al
+                mov     byte ptr [kb_ticks], 0
+                mov     byte ptr [kb_busy], 1
+                ret
 dl_go:          call    irq_vec
                 call    reflect
 dl_ret:         ret
@@ -2466,6 +2495,12 @@ ms_if:
                 je      ms_ret
 ms_dosok:       cmp     byte ptr [v_isr1], 0    ; clavier en cours de traitement
                 jne     ms_ret
+                cmp     byte ptr [kb_busy], 0   ; (jusqu'a l'IRET du gestionnaire :
+                je      ms_kbok                 ; KEYB finit son travail, et
+                mov     al, [cur]               ; remet a zero l'indicateur E0,
+                cmp     al, [kb_con]            ; apres sa fin d'interruption)
+                je      ms_ret
+ms_kbok:
                 mov     ax, word ptr [ebp+FR_CS]
                 cmp     ax, [p_xms_seg]         ; au milieu d'un appel a HIMEM
                 je      ms_ret
@@ -3306,7 +3341,8 @@ op_into:        call    advance
                 mov     eax, 4
                 call    reflect
 op_into_r:      ret
-op_iret:        cmp     bl, 0
+op_iret:        call    kb_iret_chk
+                cmp     bl, 0
                 jne     op_iretd
                 call    vm_pop16
                 mov     [ebp+FR_EIP], eax
@@ -3324,6 +3360,21 @@ op_iretd:       call    vm_pop32
                 call    vm_pop32
                 call    set_vflags
                 ret
+; IRET du gestionnaire du clavier de la console du premier plan ?
+kb_iret_chk:    cmp     byte ptr [kb_busy], 0
+                je      kic_r
+                mov     al, [cur]
+                cmp     al, [kb_con]
+                jne     kic_r
+                mov     ax, word ptr [ebp+FR_SS]
+                cmp     ax, [kb_hss]
+                jne     kic_r
+                mov     ax, word ptr [ebp+FR_ESP]
+                cmp     ax, [kb_hsp]
+                jne     kic_r
+                mov     byte ptr [kb_busy], 0
+kic_r:          ret
+
 op_hlt:         call    advance
                 cmp     byte ptr [vm_if], 0
                 je      op_hlt_r
@@ -3497,8 +3548,16 @@ p60_nv:         cmp     byte ptr [v_isr1], 0    ; relecture pendant l'IRQ 1 :
                 mov     cl, [cur]               ; console en arriere-plan : elle
                 cmp     cl, [fg]                ; ne doit rien prendre au clavier
                 jne     p60_old
-                call    kq_pop                  ; lecture sans IRQ (attente
-                jc      p60_real                ; active) : la file d'abord,
+                ; lecture sans IRQ : on ne prend dans la file que si la console
+                ; vient de voir, au port 64h, qu'un octet etait pret (attente
+                ; active). Sinon c'est une relecture tardive du gestionnaire
+                ; (apres sa fin d'interruption) : elle doit voir le meme octet,
+                ; et surtout ne pas avaler le suivant.
+                cmp     byte ptr [obf_shown], 0
+                je      p60_old
+                mov     byte ptr [obf_shown], 0
+                call    kq_pop
+                jc      p60_real
                 mov     [kb_byte], al           ; pour garder l'ordre
                 IFDEF   DEBUGLINE
                 inc     byte ptr [dbg_pop]
@@ -3534,6 +3593,9 @@ p64_fg:         cmp     byte ptr [kb_valid], 0
                 je      p64_r
 p64_obf:        or      al, 1
                 and     al, not 20h
+                cmp     byte ptr [kb_valid], 0  ; octet de la file annonce :
+                jne     p64_r                   ; la prochaine lecture du port
+                mov     byte ptr [obf_shown], 1 ; 60h le prendra
 p64_r:          movzx   eax, al
                 ret
 

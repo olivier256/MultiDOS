@@ -79,6 +79,11 @@ Pour recompiler MDV86, démarre plutôt sur le choix NORMAL.
 
 ### Limites du jalon V2
 
+- **Clavier (bug ouvert)** : quand une autre console travaille, le clavier de
+  la console au premier plan peut se dérégler (touche Maj vue comme enfoncée,
+  plus aucun caractère produit). Ctrl+Alt+F3 puis retour le débloque. Détails,
+  pistes et prochaine étape dans `REPRISE.md` à la racine.
+
 - **On ne peut pas désinstaller le moniteur**, ni fermer la console 1.
 - **Ctrl+C** : avec `BREAK=OFF` (la valeur par défaut de DOS), DOS ne regarde
   Ctrl+C qu'à certains moments, et dans une boucle de copies il peut falloir
@@ -153,6 +158,17 @@ Sans cela, une IRQ 1 en attente bloquait l'IRQ 14 du disque : la console qui
 attendait son disque ne finissait jamais (blocage constaté dans 86Box). Le
 moniteur suit aussi lui-même l'état de Ctrl et Alt pour repérer
 Ctrl+Alt+F1..F4, et la touche F du raccourci n'est pas transmise.
+Une relecture du port 60h en dehors de l'IRQ ne prend l'octet suivant de la
+file que si la console vient de voir, au port 64h, qu'un octet était prêt :
+sinon c'est le gestionnaire du clavier qui relit l'octet courant après sa fin
+d'interruption, et lui donner le suivant inversait les octets (Alt droite lue
+comme Alt gauche, qui restait ensuite enfoncée).
+Enfin, on ne quitte jamais la console du premier plan pendant que son
+gestionnaire du clavier tourne, jusqu'à son IRET (et non seulement jusqu'à sa
+fin d'interruption) : KEYB remet à zéro l'indicateur du préfixe E0 après la fin
+d'interruption, et une autre console qui tournait à ce moment-là pouvait faire
+perdre ou garder ce préfixe à tort (Alt droite prise pour Alt gauche, Maj
+droite restée enfoncée).
 
 **Consoles au repos.** Une console en arrière-plan qui attend une touche
 (DOS dans une fonction de lecture du clavier, ou DOSKEY qui interroge le

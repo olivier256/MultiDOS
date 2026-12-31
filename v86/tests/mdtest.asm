@@ -248,6 +248,7 @@ tk_t0:  call    lflush
         mov     di, offset kbuf+2
         movzx   cx, byte ptr [kbuf+1]
         xor     dx, dx                  ; position
+        mov     word ptr [kerr], 0
 tk_c:   mov     al, [si]
         or      al, al
         jz      tk_tail
@@ -283,22 +284,22 @@ tk_c:   mov     al, [si]
         pop     dx
         pop     cx
         pop     si
-        inc     bx
+        inc     word ptr [kerr]
 tk_same:
         inc     si
         inc     di
         inc     dx
         jmp     tk_c
 tk_short:
-        inc     bx
+        inc     word ptr [kerr]
 tk_tail:
         mov     ax, [elen]
         cmp     ax, cx
         je      tk_res
-        inc     bx                      ; longueur differente
+        inc     word ptr [kerr]         ; longueur differente
 tk_res: call    lclear
         mov     si, offset s_kok
-        or      bx, bx
+        cmp     word ptr [kerr], 0
         jz      tk_r2
         mov     si, offset s_kko
 tk_r2:  call    lstr
@@ -359,11 +360,19 @@ tc_b:   call    lstr
         mov     [t_start], ax
         add     ax, 364                 ; 20 s
         mov     [t_limit], ax
-tc_l:   mov     dl, '.'
+tc_l:   mov     dl, '.'                 ; un point par demi-seconde...
         mov     ah, 02h
         int     21h
-        mov     cx, 2000
-tc_d:   loop    tc_d
+        mov     ax, es:[6Ch]
+        add     ax, 9
+        mov     [t_next], ax
+tc_d:   mov     ah, 30h                 ; ... et, entre-temps, des appels a
+        int     21h                     ; DOS sans affichage
+        cmp     byte ptr [got_cc], 0
+        jne     tc_got
+        mov     ax, es:[6Ch]
+        cmp     ax, [t_next]
+        jne     tc_d
         cmp     byte ptr [got_cc], 0
         jne     tc_got
         mov     ax, es:[6Ch]
@@ -575,7 +584,7 @@ lf_r:   ret
 
 ; ---------------------------------------------------------------------------
 logname     db  'C:\MDTEST.LOG', 0
-s_head      db  '=== MDTEST 1.0 - ', 0
+s_head      db  '=== MDTEST 1.1 - ', 0
 s_end       db  '=== fin', 0
 s_mon       db  '1. moniteur : ', 0
 s_cons      db  'console ', 0
@@ -606,7 +615,7 @@ s_bda       db  ') ; etat 0040:0017 0018 0096 = ', 0
 s_brk       db  '5. Ctrl+C : BREAK=', 0
 s_on        db  'ON', 0
 s_off       db  'OFF', 0
-s_cc1       db  '5. Ctrl+C : appuyez sur Ctrl+C (20 s au plus)', 0
+s_cc1       db  '5. Ctrl+C : appuyez sur Ctrl+C (20 s au plus ; un point par demi-seconde)', 0
 s_cc_ok     db  '5. Ctrl+C : recu apres ', 0
 s_sec       db  ' s', 0
 s_cc_no     db  '5. Ctrl+C : rien recu en 20 s', 0
@@ -623,7 +632,9 @@ got_cc      db  0
 t_start     dw  0
 t_limit     dw  0
 t_cc        dw  0
+t_next      dw  0
 elen        dw  0
+kerr        dw  0
 lpos        dw  0
 xms         dd  0
 kbuf        db  82 dup (0)
