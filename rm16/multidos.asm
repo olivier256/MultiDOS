@@ -107,7 +107,7 @@ in_switch       db      0
 busy            db      0               ; BIOS video/disque en cours
 
 comspec         db      80 dup (0)
-cmdtail         db      16, " /K C:\MULTI.BAT", 0Dh  ; execute C:\MULTI.BAT au demarrage (COMMAND /K)
+cmdtail         db      18, " /K C:\MULTI.BAT ", '2', 0Dh  ; execute C:\MULTI.BAT au demarrage (COMMAND /K), numero de console en %1
 fcb_dummy       db      16 dup (0)
 parmblk         dw      0               ; environnement : celui du parent
                 dw      cmdtail, 0
@@ -691,6 +691,13 @@ session_start:  sti
                 add     dl, '1'
                 mov     ah, 2
                 int     21h
+                ; retour a la ligne apres le numero de console
+                mov     dl, 13
+                mov     ah, 2
+                int     21h
+                mov     dl, 10
+                mov     ah, 2
+                int     21h
                 ; PSP racine de la console (copie du PSP de MULTIDOS)
                 pop     ax
                 push    ax
@@ -708,6 +715,11 @@ session_start:  sti
                 pop     es
                 mov     dx, offset comspec
                 mov     bx, offset parmblk
+                ; numero de la console dans la queue : MULTI.BAT le lit en %1
+                pop     ax
+                push    ax
+                add     al, '1'
+                mov     [cmdtail+18], al
                 mov     ax, 4B00h
                 int     21h
                 mov     ax, cs
