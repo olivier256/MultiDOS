@@ -27,6 +27,11 @@ MultiDOS a besoin de **HIMEM.SYS** (mémoire XMS).
 - **Ctrl+Alt+F1** : la console d'origine (celle où MULTIDOS a été lancé)
 - **Ctrl+Alt+F2 à F4** : les autres consoles. La première fois, la console est
   créée et un nouveau COMMAND.COM (celui de `COMSPEC`) y démarre.
+- **C:\MULTI.BAT** : s'il existe, est exécuté (à la manière de `COMMAND.COM /K`)
+  à l'ouverture de chaque console 2 à 4. C'est l'endroit idéal pour charger
+  DOSKEY et TABKEY — sans `LH` : en mémoire conventionnelle, ils
+  disparaissent avec la console, sans fuite de mémoire supérieure. Si le
+  fichier n'existe pas, la console s'ouvre normalement.
 - **EXIT** dans une console 2 à 4 la ferme et ramène à la console 1. Le
   raccourci la recrée ensuite.
 - **MULTIDOS /Q**, depuis la console 1, ferme les consoles 2 à 4 (les programmes

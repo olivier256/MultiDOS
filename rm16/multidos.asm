@@ -107,7 +107,7 @@ in_switch       db      0
 busy            db      0               ; BIOS video/disque en cours
 
 comspec         db      80 dup (0)
-cmdtail         db      0, 0Dh
+cmdtail         db      16, " /K C:\MULTI.BAT", 0Dh  ; execute C:\MULTI.BAT au demarrage (COMMAND /K)
 fcb_dummy       db      16 dup (0)
 parmblk         dw      0               ; environnement : celui du parent
                 dw      cmdtail, 0
